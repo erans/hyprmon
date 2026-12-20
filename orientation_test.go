@@ -131,3 +131,40 @@ func TestOrientationKeysDoNotApply(t *testing.T) {
 		}
 	}
 }
+
+func TestToggleOrientationStackedUltrawide(t *testing.T) {
+	// A stacked ultra-wide and portrait panel: their centers are further apart
+	// on X than on Y, but they are still a column.
+	m := model{Monitors: []Monitor{
+		{Name: "UW", X: 0, Y: 0, PxW: 5120, PxH: 1440, Scale: 1, Active: true},
+		{Name: "PORTRAIT", X: 0, Y: 1440, PxW: 1920, PxH: 1080, Scale: 1, Active: true, Transform: 1},
+	}}
+	if got := m.toggleOrientation(); got != "horizontal" {
+		t.Fatalf("toggle = %q, want horizontal", got)
+	}
+	if uw, p := m.Monitors[0], m.Monitors[1]; uw.X != 0 || p.X != 5120 || p.Y != 0 {
+		t.Fatalf("UW at %d,%d PORTRAIT at %d,%d, want 0,240 and 5120,0", uw.X, uw.Y, p.X, p.Y)
+	}
+}
+
+func TestToggleOrientationThreeMonitors(t *testing.T) {
+	m := model{Monitors: []Monitor{
+		{Name: "A", X: 0, Y: 0, PxW: 1920, PxH: 1080, Scale: 1, Active: true},
+		{Name: "B", X: 1920, Y: 200, PxW: 2560, PxH: 1440, Scale: 1, Active: true},
+		{Name: "C", X: 4480, Y: 100, PxW: 1920, PxH: 1080, Scale: 1, Active: true},
+	}}
+	if got := m.toggleOrientation(); got != "vertical" {
+		t.Fatalf("toggle = %q, want vertical", got)
+	}
+	a, b, c := m.Monitors[0], m.Monitors[1], m.Monitors[2]
+	if a.X != 320 || a.Y != 0 || b.X != 0 || b.Y != 1080 || c.X != 320 || c.Y != 2520 {
+		t.Fatalf("column at A=%d,%d B=%d,%d C=%d,%d, want 320,0 0,1080 320,2520", a.X, a.Y, b.X, b.Y, c.X, c.Y)
+	}
+	if got := m.toggleOrientation(); got != "horizontal" {
+		t.Fatalf("toggle back = %q, want horizontal", got)
+	}
+	a, b, c = m.Monitors[0], m.Monitors[1], m.Monitors[2]
+	if a.X != 0 || a.Y != 180 || b.X != 1920 || b.Y != 0 || c.X != 4480 || c.Y != 180 {
+		t.Fatalf("row at A=%d,%d B=%d,%d C=%d,%d, want 0,180 1920,0 4480,180", a.X, a.Y, b.X, b.Y, c.X, c.Y)
+	}
+}

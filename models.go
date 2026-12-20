@@ -410,8 +410,8 @@ func (m *model) swapMonitorOrder() string {
 }
 
 // arrangeMonitors lays the active, non-mirrored monitors out in a single row or
-// column. The current orientation is detected from the spread of monitor
-// centers; flip switches it, reverse reverses the monitor order.
+// column. The current orientation is detected from how the monitors overlap;
+// flip switches it, reverse reverses the monitor order.
 func (m *model) arrangeMonitors(flip, reverse bool) string {
 	var idx []int
 	for i, mon := range m.Monitors {
@@ -423,24 +423,33 @@ func (m *model) arrangeMonitors(flip, reverse bool) string {
 		return ""
 	}
 
-	// Measure the spread of monitor centers on each axis to decide which way
-	// they are laid out now.
-	var minCX, maxCX, minCY, maxCY, minX, minY int32
-	for n, i := range idx {
-		mon := m.Monitors[i]
-		w, h := m.getEffectiveDimensions(mon)
-		cx, cy := mon.X+w/2, mon.Y+h/2
-		if n == 0 {
-			minCX, maxCX, minCY, maxCY = cx, cx, cy, cy
-			minX, minY = mon.X, mon.Y
-			continue
+	// A pair that shares X space but not Y is stacked, and the reverse sits
+	// side by side. Counting pairs beats comparing center spread: a stacked
+	// ultra-wide plus a tall panel would otherwise read as a row.
+	var sideBySide, stacked int
+	for a := 0; a < len(idx); a++ {
+		ma := m.Monitors[idx[a]]
+		aw, ah := m.getEffectiveDimensions(ma)
+		for b := a + 1; b < len(idx); b++ {
+			mb := m.Monitors[idx[b]]
+			bw, bh := m.getEffectiveDimensions(mb)
+			xOverlap := ma.X < mb.X+bw && mb.X < ma.X+aw
+			yOverlap := ma.Y < mb.Y+bh && mb.Y < ma.Y+ah
+			if xOverlap && !yOverlap {
+				stacked++
+			} else if yOverlap && !xOverlap {
+				sideBySide++
+			}
 		}
-		minCX, maxCX = min32(minCX, cx), max(maxCX, cx)
-		minCY, maxCY = min32(minCY, cy), max(maxCY, cy)
-		minX, minY = min32(minX, mon.X), min32(minY, mon.Y)
 	}
-	wasHorizontal := maxCX-minCX >= maxCY-minCY
+	wasHorizontal := sideBySide >= stacked
 	toVertical := wasHorizontal == flip
+
+	// Anchor the new layout at the current top-left corner.
+	minX, minY := m.Monitors[idx[0]].X, m.Monitors[idx[0]].Y
+	for _, i := range idx[1:] {
+		minX, minY = min32(minX, m.Monitors[i].X), min32(minY, m.Monitors[i].Y)
+	}
 
 	// Keep (or reverse) the existing order along the current main axis.
 	sort.SliceStable(idx, func(a, b int) bool {
