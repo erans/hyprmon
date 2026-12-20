@@ -153,53 +153,54 @@ jobs:
         with:
           path: ./artifacts
 
-      - name: Generate changelog
-        id: changelog
+      - name: Build release notes
         run: |
           # Previous full release; tags containing "test" are test releases.
           PREV_TAG=$(git describe --tags --abbrev=0 --exclude '*test*' --exclude '*Test*' HEAD^ 2>/dev/null || echo "")
-
           if [ -z "$PREV_TAG" ]; then
-            echo "CHANGELOG=Initial release" >> $GITHUB_OUTPUT
+            CHANGELOG="Initial release"
           else
-            CHANGELOG=$(git log --pretty=format:"- %s" ${PREV_TAG}..HEAD | grep -v "^- Merge" || echo "No changes")
-
-            # Escape multiline string for GitHub Actions
-            CHANGELOG="${CHANGELOG//'%'/'%25'}"
-            CHANGELOG="${CHANGELOG//$'\n'/'%0A'}"
-            CHANGELOG="${CHANGELOG//$'\r'/'%0D'}"
-
-            echo "CHANGELOG=${CHANGELOG}" >> $GITHUB_OUTPUT
+            CHANGELOG=$(git log --pretty=format:"- %s" --no-merges "${PREV_TAG}..HEAD" || echo "No changes")
           fi
+
+          if echo "${GITHUB_REF_NAME}" | grep -qi test; then
+            {
+              echo "**Test release** — build check only, do not install."
+              echo
+            } >> release-notes.md
+          fi
+
+          cat <<EOF >> release-notes.md
+          ## Changes
+          ${CHANGELOG}
+
+          ## Installation
+
+          ### Linux AMD64
+          \`\`\`bash
+          wget https://github.com/${{ github.repository }}/releases/download/${GITHUB_REF_NAME}/hyprmon-linux-amd64.tar.gz
+          tar xzf hyprmon-linux-amd64.tar.gz
+          sudo mv hyprmon-linux-amd64 /usr/local/bin/hyprmon
+          \`\`\`
+
+          ### Linux ARM64
+          \`\`\`bash
+          wget https://github.com/${{ github.repository }}/releases/download/${GITHUB_REF_NAME}/hyprmon-linux-arm64.tar.gz
+          tar xzf hyprmon-linux-arm64.tar.gz
+          sudo mv hyprmon-linux-arm64 /usr/local/bin/hyprmon
+          \`\`\`
+
+          \`linux-386\` and \`linux-armv7\` builds, plus a \`.sha256\` checksum for every tarball, are attached below.
+          EOF
+
+          cat release-notes.md
 
       - name: Create Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref }}
           name: Release ${{ github.ref_name }}
-          body: |
-            ${{ contains(github.ref_name, 'test') && '**Test release** — build check only, do not install.' || '' }}
-
-            ## Changes
-            ${{ steps.changelog.outputs.CHANGELOG }}
-
-            ## Installation
-
-            ### Linux AMD64
-            ```bash
-            wget https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/hyprmon-linux-amd64.tar.gz
-            tar xzf hyprmon-linux-amd64.tar.gz
-            sudo mv hyprmon-linux-amd64 /usr/local/bin/hyprmon
-            ```
-
-            ### Linux ARM64
-            ```bash
-            wget https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/hyprmon-linux-arm64.tar.gz
-            tar xzf hyprmon-linux-arm64.tar.gz
-            sudo mv hyprmon-linux-arm64 /usr/local/bin/hyprmon
-            ```
-
-            `linux-386` and `linux-armv7` builds, plus a `.sha256` checksum for every tarball, are attached below.
+          body_path: release-notes.md
           draft: false
           prerelease: ${{ contains(github.ref_name, 'test') }}
           files: |
