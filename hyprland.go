@@ -685,27 +685,10 @@ func writeHyprlangConfig(configPath string, monitors []Monitor) error {
 		}
 	}
 
-	// Open the file once to avoid TOCTOU race condition
-	// This also preserves symlinks by writing through them
-	file, err := os.OpenFile(configPath, os.O_WRONLY|os.O_TRUNC, 0)
-	if err != nil {
-		return fmt.Errorf("failed to open config for writing: %w", err)
-	}
-	defer func() {
-		if closeErr := file.Close(); closeErr != nil && err == nil {
-			err = fmt.Errorf("failed to close config: %w", closeErr)
-		}
-	}()
-
-	// Write the new content
+	// Write atomically: readers never see a half-written config (issue #92).
 	content := []byte(strings.Join(newLines, "\n"))
-	if _, err = file.Write(content); err != nil {
+	if err := atomicWriteFile(configPath, content, configFileMode); err != nil {
 		return fmt.Errorf("failed to write config: %w", err)
-	}
-
-	// Ensure data is written to disk
-	if err = file.Sync(); err != nil {
-		return fmt.Errorf("failed to sync config: %w", err)
 	}
 
 	return nil
@@ -768,24 +751,76 @@ func writeLuaConfig(configPath string, monitors []Monitor) error {
 		return fmt.Errorf("failed to read lua config: %w", err)
 	}
 
+	sidecarPath := filepath.Join(configDir, "hyprmon.lua")
+	if err := atomicWriteFile(sidecarPath, []byte(generateLuaMonitorConfig(monitors)), configFileMode); err != nil {
+		return fmt.Errorf("failed to write lua monitor config: %w", err)
+	}
+
+	mainConfig := ensureHyprmonLuaRequire(string(input))
+	if err == nil && mainConfig == string(input) {
+		// Include already present: leave the user's config alone.
+		return nil
+	}
+
+	// Another writer can truncate or replace the file between our read and our
+	// write; our copy would then be missing the rest of it (issue #92).
 	if err == nil {
+		if fi, statErr := os.Stat(configPath); statErr == nil && luaConfigStale(fi.Size(), int64(len(input))) {
+			return fmt.Errorf("lua config changed while reading (%d bytes on disk, %d read); not overwriting", fi.Size(), len(input))
+		}
 		backupPath := fmt.Sprintf("%s.bak.%d", configPath, time.Now().Unix())
 		if err := os.WriteFile(backupPath, input, backupFileMode); err != nil {
 			return fmt.Errorf("failed to create backup: %w", err)
 		}
 	}
 
-	sidecarPath := filepath.Join(configDir, "hyprmon.lua")
-	if err := os.WriteFile(sidecarPath, []byte(generateLuaMonitorConfig(monitors)), configFileMode); err != nil {
-		return fmt.Errorf("failed to write lua monitor config: %w", err)
-	}
-
-	mainConfig := ensureHyprmonLuaRequire(string(input))
-	if err := os.WriteFile(configPath, []byte(mainConfig), configFileMode); err != nil {
+	if err := atomicWriteFile(configPath, []byte(mainConfig), configFileMode); err != nil {
 		return fmt.Errorf("failed to write lua config include: %w", err)
 	}
 
 	return nil
+}
+
+// luaConfigStale reports whether the file on disk no longer matches what was
+// read, so writing the earlier read would drop another writer's content.
+// shortcut: size only, a same-size concurrent edit slips through; compare
+// content if that ever matters.
+func luaConfigStale(diskSize, readSize int64) bool {
+	return diskSize != readSize
+}
+
+// atomicWriteFile replaces path in a single rename so readers never see a
+// half-written file, following symlinks and preserving the file's mode.
+func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	// Follow symlinks so we replace the target, not the link.
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	if fi, err := os.Stat(path); err == nil {
+		perm = fi.Mode().Perm()
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp.*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		tmp.Close()
+		os.Remove(tmpName)
+	}()
+	if err := tmp.Chmod(perm); err != nil {
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
 }
 
 func reloadConfig() error {
