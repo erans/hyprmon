@@ -578,33 +578,44 @@ func generateLuaMonitorRule(m Monitor) string {
 		"disabled = false",
 	)
 
+	// hl.monitor() starts from the rule already stored for the output and only
+	// overwrites the fields in the table, so every field HyprMon manages has to
+	// be sent explicitly. Otherwise an old value survives Apply (issue #96).
+	mirror := ""
 	if m.IsMirrored && m.MirrorSource != "" {
 		if !isValidMonitorName(m.MirrorSource) {
 			return fmt.Sprintf("-- Invalid mirror source: %s", m.MirrorSource)
 		}
-		fields = append(fields, fmt.Sprintf("mirror = %s", luaString(m.MirrorSource)))
-	} else {
-		if m.BitDepth == 10 {
-			fields = append(fields, "bitdepth = 10")
-		}
-		if m.ColorMode != "" && m.ColorMode != "srgb" && isValidColorMode(m.ColorMode) {
-			fields = append(fields, fmt.Sprintf("cm = %s", luaString(m.ColorMode)))
-		}
-		if m.ColorMode == "hdr" || m.ColorMode == "hdredid" {
-			if m.SDRBrightness != 0 && m.SDRBrightness != 1.0 {
-				fields = append(fields, fmt.Sprintf("sdrbrightness = %.2f", m.SDRBrightness))
-			}
-			if m.SDRSaturation != 0 && m.SDRSaturation != 1.0 {
-				fields = append(fields, fmt.Sprintf("sdrsaturation = %.2f", m.SDRSaturation))
-			}
-		}
-		if m.VRR > 0 {
-			fields = append(fields, fmt.Sprintf("vrr = %d", m.VRR))
-		}
-		if m.Transform > 0 {
-			fields = append(fields, fmt.Sprintf("transform = %d", m.Transform))
-		}
+		mirror = m.MirrorSource
 	}
+
+	bitdepth := 8
+	if m.BitDepth == 10 {
+		bitdepth = 10
+	}
+
+	colorMode := m.ColorMode
+	if colorMode == "" || !isValidColorMode(colorMode) {
+		colorMode = "srgb"
+	}
+
+	sdrBrightness, sdrSaturation := m.SDRBrightness, m.SDRSaturation
+	if sdrBrightness == 0 {
+		sdrBrightness = 1
+	}
+	if sdrSaturation == 0 {
+		sdrSaturation = 1
+	}
+
+	fields = append(fields,
+		fmt.Sprintf("mirror = %s", luaString(mirror)),
+		fmt.Sprintf("bitdepth = %d", bitdepth),
+		fmt.Sprintf("cm = %s", luaString(colorMode)),
+		fmt.Sprintf("sdrbrightness = %.2f", sdrBrightness),
+		fmt.Sprintf("sdrsaturation = %.2f", sdrSaturation),
+		fmt.Sprintf("vrr = %d", m.VRR),
+		fmt.Sprintf("transform = %d", m.Transform),
+	)
 
 	return fmt.Sprintf("hl.monitor({ %s })", strings.Join(fields, ", "))
 }
