@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSanitizeDesc(t *testing.T) {
@@ -512,6 +513,42 @@ func TestWriteConfigUsesLuaSidecarForLua(t *testing.T) {
 	}
 }
 
+func TestWriteLuaConfigLeavesFileUntouchedWhenIncludePresent(t *testing.T) {
+	dir := t.TempDir()
+	luaPath := filepath.Join(dir, "hyprland.lua")
+	content := "-- user config\n" + hyprmonLuaRequireComment + "\n" + hyprmonLuaRequireLine + "\n"
+	if err := os.WriteFile(luaPath, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(luaPath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HYPRLAND_CONFIG", luaPath)
+
+	if err := writeConfig([]Monitor{{Name: "DP-1", PxW: 1920, PxH: 1080, Hz: 60, Scale: 1, Active: true}}); err != nil {
+		t.Fatalf("writeConfig error: %v", err)
+	}
+
+	fi, err := os.Stat(luaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fi.ModTime().Equal(oldTime) {
+		t.Fatalf("hyprland.lua was rewritten even though the include was already present")
+	}
+	data, err := os.ReadFile(luaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != content {
+		t.Fatalf("hyprland.lua content changed:\ngot:  %q\nwant: %q", data, content)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "hyprmon.lua")); err != nil {
+		t.Fatalf("sidecar hyprmon.lua was not written: %v", err)
+	}
+}
+
 func TestWriteLuaConfigDoesNotDuplicateRequire(t *testing.T) {
 	dir := t.TempDir()
 	luaPath := filepath.Join(dir, "hyprland.lua")
@@ -565,5 +602,108 @@ func TestEnsureHyprmonLuaRequireIgnoresCommentedRequire(t *testing.T) {
 	}
 	if !strings.Contains(got, hyprmonLuaRequireComment+"\n"+hyprmonLuaRequireLine) {
 		t.Fatalf("expected managed require block:\n%s", got)
+	}
+}
+
+func TestLuaConfigStale(t *testing.T) {
+	if !luaConfigStale(1107, 0) {
+		t.Fatal("empty read of a non-empty file must count as stale")
+	}
+	if luaConfigStale(63, 63) {
+		t.Fatal("matching sizes must not count as stale")
+	}
+}
+
+func TestWriteLuaConfigPreservesContent(t *testing.T) {
+	dir := t.TempDir()
+	luaPath := filepath.Join(dir, "hyprland.lua")
+	original := strings.Repeat("-- config line\n", 60) + `require("bootstrap")` + "\n"
+	if err := os.WriteFile(luaPath, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HYPRLAND_CONFIG", luaPath)
+
+	monitors := []Monitor{{Name: "DP-1", PxW: 1920, PxH: 1080, Hz: 60, Scale: 1, Active: true}}
+	if err := writeConfig(monitors); err != nil {
+		t.Fatalf("writeConfig error: %v", err)
+	}
+
+	data, err := os.ReadFile(luaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	if !strings.Contains(got, "-- config line") || !strings.Contains(got, `require("bootstrap")`) {
+		t.Fatalf("hyprland.lua lost original content:\n%s", got)
+	}
+	if strings.Count(got, `require("hyprmon")`) != 1 {
+		t.Fatalf("expected exactly one managed require in:\n%s", got)
+	}
+}
+
+func TestAtomicWriteFileRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "test.lua")
+	if err := atomicWriteFile(path, []byte("hello world\n"), 0600); err != nil {
+		t.Fatalf("atomicWriteFile error: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "hello world\n" {
+		t.Fatalf("content = %q, want %q", got, "hello world\n")
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0600 {
+		t.Fatalf("mode = %v, err = %v, want 0600", fi.Mode().Perm(), err)
+	}
+	// Overwrite with shorter content: no stale tail bytes, mode kept.
+	if err := atomicWriteFile(path, []byte("hi\n"), 0600); err != nil {
+		t.Fatalf("atomicWriteFile overwrite error: %v", err)
+	}
+	got, _ = os.ReadFile(path)
+	if string(got) != "hi\n" {
+		t.Fatalf("overwrite left %q, want %q", got, "hi\n")
+	}
+}
+
+func TestAtomicWriteFileFollowsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "dotfiles", "hyprland.lua")
+	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("old\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "hyprland.lua")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := atomicWriteFile(link, []byte("new\n"), 0600); err != nil {
+		t.Fatalf("atomicWriteFile error: %v", err)
+	}
+
+	fi, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("symlink was replaced by a regular file")
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "new\n" {
+		t.Fatalf("target content = %q, want %q", got, "new\n")
+	}
+	tfi, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tfi.Mode().Perm() != 0644 {
+		t.Fatalf("target mode = %v, want preserved 0644", tfi.Mode().Perm())
 	}
 }
