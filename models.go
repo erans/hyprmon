@@ -1,6 +1,9 @@
 package main
 
 import (
+	"slices"
+	"sort"
+
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -385,4 +388,120 @@ func (m *model) canDisableMonitor(index int) bool {
 	}
 
 	return m.countActiveMonitors() > 1
+}
+
+// toggleOrientation switches the active monitors between a side-by-side
+// (horizontal) row and a stacked (vertical) column. Monitor order is kept
+// (left→right becomes top→bottom and vice versa), each monitor is centered on
+// the cross axis, and the arrangement stays anchored at the original top-left
+// corner. Inactive and mirrored monitors are left untouched. It returns the
+// new orientation ("vertical" or "horizontal"), or "" if fewer than two
+// monitors take part.
+func (m *model) toggleOrientation() string {
+	return m.arrangeMonitors(true, false)
+}
+
+// swapMonitorOrder reverses the order of the active monitors along the current
+// layout axis (left↔right in a row, top↔bottom in a column), keeping the
+// orientation. It returns the orientation, or "" if fewer than two monitors
+// take part.
+func (m *model) swapMonitorOrder() string {
+	return m.arrangeMonitors(false, true)
+}
+
+// arrangeMonitors lays the active, non-mirrored monitors out in a single row or
+// column. The current orientation is detected from how the monitors overlap;
+// flip switches it, reverse reverses the monitor order.
+func (m *model) arrangeMonitors(flip, reverse bool) string {
+	var idx []int
+	for i, mon := range m.Monitors {
+		if mon.Active && !mon.IsMirrored {
+			idx = append(idx, i)
+		}
+	}
+	if len(idx) < 2 {
+		return ""
+	}
+
+	// A pair that shares X space but not Y is stacked, and the reverse sits
+	// side by side. Counting pairs beats comparing center spread: a stacked
+	// ultra-wide plus a tall panel would otherwise read as a row.
+	var sideBySide, stacked int
+	for a := 0; a < len(idx); a++ {
+		ma := m.Monitors[idx[a]]
+		aw, ah := m.getEffectiveDimensions(ma)
+		for b := a + 1; b < len(idx); b++ {
+			mb := m.Monitors[idx[b]]
+			bw, bh := m.getEffectiveDimensions(mb)
+			xOverlap := ma.X < mb.X+bw && mb.X < ma.X+aw
+			yOverlap := ma.Y < mb.Y+bh && mb.Y < ma.Y+ah
+			if xOverlap && !yOverlap {
+				stacked++
+			} else if yOverlap && !xOverlap {
+				sideBySide++
+			}
+		}
+	}
+	wasHorizontal := sideBySide >= stacked
+	toVertical := wasHorizontal == flip
+
+	// Anchor the new layout at the current top-left corner.
+	minX, minY := m.Monitors[idx[0]].X, m.Monitors[idx[0]].Y
+	for _, i := range idx[1:] {
+		minX, minY = min32(minX, m.Monitors[i].X), min32(minY, m.Monitors[i].Y)
+	}
+
+	// Keep (or reverse) the existing order along the current main axis.
+	sort.SliceStable(idx, func(a, b int) bool {
+		ma, mb := m.Monitors[idx[a]], m.Monitors[idx[b]]
+		if wasHorizontal {
+			return ma.X < mb.X
+		}
+		return ma.Y < mb.Y
+	})
+	if reverse {
+		slices.Reverse(idx)
+	}
+
+	// The widest (for a column) or tallest (for a row) monitor sets the
+	// cross-axis span that the others are centered within.
+	var span int32
+	for _, i := range idx {
+		w, h := m.getEffectiveDimensions(m.Monitors[i])
+		if toVertical {
+			span = max(span, w)
+		} else {
+			span = max(span, h)
+		}
+	}
+
+	var offset int32
+	for _, i := range idx {
+		mon := &m.Monitors[i]
+		w, h := m.getEffectiveDimensions(*mon)
+		if toVertical {
+			mon.X = minX + (span-w)/2
+			mon.Y = minY + offset
+			offset += h
+		} else {
+			mon.X = minX + offset
+			mon.Y = minY + (span-h)/2
+			offset += w
+		}
+	}
+
+	m.Guides = nil
+	m.updateWorld()
+	if toVertical {
+		return "vertical"
+	}
+	return "horizontal"
+}
+
+// min32 exists because view.go declares an int-only min that shadows the builtin.
+func min32(a, b int32) int32 {
+	if a < b {
+		return a
+	}
+	return b
 }
