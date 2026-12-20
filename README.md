@@ -333,8 +333,17 @@ make build       # Build the application
 ### CI/CD Workflows
 
 - **CI**: Runs on every push to main - tests, linting, build verification
-- **Release**: Only runs on version tags (v*) - builds binaries and creates GitHub release
+- **Release**: Runs on version tags (`v*`) - runs the tests, builds linux amd64/arm64/386/armv7 binaries with `.sha256` checksums and publishes a GitHub release
 - **PR Checks**: Runs on pull requests - comprehensive testing and security scanning
+
+To cut a release, tag the commit on `main` and push the tag:
+
+```bash
+git tag -a v0.0.18 -m "Release v0.0.18"
+git push origin v0.0.18
+```
+
+A tag with `test` in its name (e.g. `v0.0.19-test`) publishes a **prerelease** instead, so you can check the build without making it the latest release.
 
 ## Contributing
 
