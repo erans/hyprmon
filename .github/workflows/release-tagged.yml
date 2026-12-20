@@ -12,8 +12,43 @@ env:
   BINARY_NAME: hyprmon
 
 jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: go.sum
+
+      - name: Get dependencies
+        run: |
+          go mod download
+          go mod verify
+
+      - name: Run go fmt check
+        run: |
+          fmt_output=$(go fmt ./...)
+          if [ -n "$fmt_output" ]; then
+            echo "The following files need formatting:"
+            echo "$fmt_output"
+            exit 1
+          fi
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run tests
+        run: go test -race ./...
+
   build:
     name: Build
+    needs: test
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -24,6 +59,13 @@ jobs:
           - goos: linux
             goarch: arm64
             suffix: linux-arm64
+          - goos: linux
+            goarch: 386
+            suffix: linux-386
+          - goos: linux
+            goarch: arm
+            goarm: 7
+            suffix: linux-armv7
 
     steps:
       - name: Checkout code
@@ -57,6 +99,7 @@ jobs:
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
+          GOARM: ${{ matrix.goarm }}
           CGO_ENABLED: 0
         run: |
           VERSION="${{ steps.version.outputs.VERSION }}"
@@ -69,8 +112,6 @@ jobs:
           LDFLAGS="${LDFLAGS} -X main.BuildDate=${BUILD_DATE}"
 
           go build -ldflags="${LDFLAGS}" -o ${{ env.BINARY_NAME }}-${{ matrix.suffix }}
-
-          # Make binary executable
           chmod +x ${{ env.BINARY_NAME }}-${{ matrix.suffix }}
 
       - name: Test binary version
@@ -82,11 +123,16 @@ jobs:
         run: |
           tar czf ${{ env.BINARY_NAME }}-${{ matrix.suffix }}.tar.gz ${{ env.BINARY_NAME }}-${{ matrix.suffix }} README.md LICENSE
 
+      - name: Create checksum
+        run: sha256sum ${{ env.BINARY_NAME }}-${{ matrix.suffix }}.tar.gz > ${{ env.BINARY_NAME }}-${{ matrix.suffix }}.tar.gz.sha256
+
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: ${{ env.BINARY_NAME }}-${{ matrix.suffix }}
-          path: ${{ env.BINARY_NAME }}-${{ matrix.suffix }}.tar.gz
+          path: |
+            ${{ env.BINARY_NAME }}-${{ matrix.suffix }}.tar.gz
+            ${{ env.BINARY_NAME }}-${{ matrix.suffix }}.tar.gz.sha256
 
   release:
     name: Create Release
@@ -110,13 +156,12 @@ jobs:
       - name: Generate changelog
         id: changelog
         run: |
-          # Get the previous tag
-          PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
+          # Previous full release; tags containing "test" are test releases.
+          PREV_TAG=$(git describe --tags --abbrev=0 --exclude '*test*' --exclude '*Test*' HEAD^ 2>/dev/null || echo "")
 
           if [ -z "$PREV_TAG" ]; then
             echo "CHANGELOG=Initial release" >> $GITHUB_OUTPUT
           else
-            # Generate changelog between tags
             CHANGELOG=$(git log --pretty=format:"- %s" ${PREV_TAG}..HEAD | grep -v "^- Merge" || echo "No changes")
 
             # Escape multiline string for GitHub Actions
@@ -133,6 +178,8 @@ jobs:
           tag_name: ${{ github.ref }}
           name: Release ${{ github.ref_name }}
           body: |
+            ${{ contains(github.ref_name, 'test') && '**Test release** — build check only, do not install.' || '' }}
+
             ## Changes
             ${{ steps.changelog.outputs.CHANGELOG }}
 
@@ -151,43 +198,12 @@ jobs:
             tar xzf hyprmon-linux-arm64.tar.gz
             sudo mv hyprmon-linux-arm64 /usr/local/bin/hyprmon
             ```
+
+            `linux-386` and `linux-armv7` builds, plus a `.sha256` checksum for every tarball, are attached below.
           draft: false
-          prerelease: false
+          prerelease: ${{ contains(github.ref_name, 'test') }}
           files: |
             ./artifacts/*/*.tar.gz
+            ./artifacts/*/*.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  test:
-    name: Test
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Set up Go
-        uses: actions/setup-go@v7
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache-dependency-path: go.sum
-
-      - name: Get dependencies
-        run: |
-          go mod download
-          go mod verify
-
-      - name: Run go vet
-        run: go vet ./...
-
-      - name: Run go fmt check
-        run: |
-          fmt_output=$(go fmt ./...)
-          if [ -n "$fmt_output" ]; then
-            echo "The following files need formatting:"
-            echo "$fmt_output"
-            exit 1
-          fi
-
-      - name: Run tests
-        run: go test -v -race ./...
